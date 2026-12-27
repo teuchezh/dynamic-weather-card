@@ -5,10 +5,15 @@ import { formatForecastDay, setupHorizontalScroll } from '../utils.js';
 import { i18n } from '../internationalization/index.js';
 import { forecastStyles } from './forecast-styles.js';
 import { renderForecastWind, type ForecastWindOptions } from './forecast-wind-row.js';
+import { dailyTemperatures, dailyTemperatureScale } from '../daily-temperature.js';
 import { temperatureColor } from '../temperature-color.js';
 import { formatDailyPrecipitation } from '../forecast-precipitation.js';
 import { applyUserStyles } from '../user-styles.js';
 import type { DailyForecastLabel, WeatherForecast } from '../types.js';
+
+function temperatureLabel(value: number | null): string {
+  return value !== null ? `${value}°` : '—';
+}
 
 function isToday(datetime: string): boolean {
   const date = new Date(datetime);
@@ -56,15 +61,6 @@ export class DailyForecast extends LitElement {
     this._cleanup = null;
   }
 
-  private getTemperature(item: WeatherForecast): number {
-    return Math.round(item.temperature ?? item.temp ?? item.native_temperature ?? 0);
-  }
-
-  private getLowTemperature(item: WeatherForecast): number | null {
-    const low = item.templow ?? item.native_templow;
-    return low != null ? Math.round(low) : null;
-  }
-
   private getPrecipitationProbability(item: WeatherForecast): number | null {
     const probability = item.precipitation_probability;
     return probability != null && probability > 0 ? Math.round(probability) : null;
@@ -83,31 +79,37 @@ export class DailyForecast extends LitElement {
     `;
   }
 
-  private renderBarItem(item: WeatherForecast, scale: { min: number; max: number }): TemplateResult {
-    const high = this.getTemperature(item);
-    const low = this.getLowTemperature(item) ?? high;
-    const range = Math.max(1, scale.max - scale.min);
-    // Distance from the top/bottom of the track, in %
-    const top = ((scale.max - high) / range) * 100;
-    const bottom = ((low - scale.min) / range) * 100;
-    const fill = `top: ${top}%; bottom: ${bottom}%; background: linear-gradient(to top, ${temperatureColor(low, this.temperatureUnit)}, ${temperatureColor(high, this.temperatureUnit)});`;
-
+  private renderBarItem(item: WeatherForecast, scale: { min: number; max: number } | null): TemplateResult {
+    const { high, low } = dailyTemperatures(item);
+    let fill: TemplateResult | string = '';
     let marker: TemplateResult | string = '';
-    if (this.currentTemperature != null && isToday(item.datetime)) {
-      const current = Math.max(scale.min, Math.min(scale.max, this.currentTemperature));
-      marker = html`<div class="temp-bar-now" style="bottom: ${((current - scale.min) / range) * 100}%"></div>`;
+
+    if (scale) {
+      const range = Math.max(1, scale.max - scale.min);
+      if (high !== null && low !== null) {
+        // Distance from the top/bottom of the track, in %
+        const top = ((scale.max - high) / range) * 100;
+        const bottom = ((low - scale.min) / range) * 100;
+        const style = `top: ${top}%; bottom: ${bottom}%; background: linear-gradient(to top, ${temperatureColor(low, this.temperatureUnit)}, ${temperatureColor(high, this.temperatureUnit)});`;
+        fill = html`<div class="temp-bar-fill" style="${style}"></div>`;
+      }
+
+      if (this.currentTemperature != null && Number.isFinite(this.currentTemperature) && isToday(item.datetime)) {
+        const current = Math.max(scale.min, Math.min(scale.max, this.currentTemperature));
+        marker = html`<div class="temp-bar-now" style="bottom: ${((current - scale.min) / range) * 100}%"></div>`;
+      }
     }
 
     return html`
       <div class="forecast-item">
         <div class="forecast-time">${formatForecastDay(item.datetime, this.lang, this.labelFormat)}</div>
         <div class="forecast-icon">${getWeatherConditionIcon(item.condition || 'sunny')}</div>
-        <div class="forecast-temp">${high}°</div>
+        <div class="forecast-temp">${temperatureLabel(high)}</div>
         <div class="temp-bar">
-          <div class="temp-bar-fill" style="${fill}"></div>
+          ${fill}
           ${marker}
         </div>
-        <div class="forecast-temp forecast-temp-low-bar">${low}°</div>
+        <div class="forecast-temp forecast-temp-low-bar">${temperatureLabel(low)}</div>
         ${renderForecastWind(item, this.wind)}
         ${this.renderPrecipitation(item)}
       </div>
@@ -115,14 +117,14 @@ export class DailyForecast extends LitElement {
   }
 
   private renderItem(item: WeatherForecast): TemplateResult {
-    const low = this.getLowTemperature(item);
+    const { high, low } = dailyTemperatures(item);
 
     return html`
       <div class="forecast-item">
         <div class="forecast-time">${formatForecastDay(item.datetime, this.lang, this.labelFormat)}</div>
         <div class="forecast-icon">${getWeatherConditionIcon(item.condition || 'sunny')}</div>
         <div class="forecast-temp">
-          ${this.getTemperature(item)}°${low !== null ? html`<span class="forecast-temp-low">${low}°</span>` : ''}
+          ${temperatureLabel(high)}${low !== null ? html`<span class="forecast-temp-low">${low}°</span>` : ''}
         </div>
         ${renderForecastWind(item, this.wind)}
         ${this.renderPrecipitation(item)}
@@ -133,14 +135,8 @@ export class DailyForecast extends LitElement {
   private renderItems(): TemplateResult[] {
     if (!this.showBars) return this.forecast.map(item => this.renderItem(item));
 
-    const temperatures = this.forecast.flatMap(item => {
-      const low = this.getLowTemperature(item);
-      return low !== null ? [this.getTemperature(item), low] : [this.getTemperature(item)];
-    });
-    if (this.currentTemperature != null && this.forecast.some(item => isToday(item.datetime))) {
-      temperatures.push(Math.round(this.currentTemperature));
-    }
-    const scale = { min: Math.min(...temperatures), max: Math.max(...temperatures) };
+    const current = this.forecast.some(item => isToday(item.datetime)) ? this.currentTemperature : null;
+    const scale = dailyTemperatureScale(this.forecast, current);
     return this.forecast.map(item => this.renderBarItem(item, scale));
   }
 
