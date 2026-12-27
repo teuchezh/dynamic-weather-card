@@ -65,9 +65,9 @@ export interface WeatherEntityAttributes {
 // Weather Forecast
 export interface WeatherForecast {
   datetime: string;
-  temperature?: number;
-  templow?: number;
-  native_templow?: number;
+  temperature?: number | null;
+  templow?: number | null;
+  native_templow?: number | null;
   condition?: string;
   precipitation?: number;
   precipitation_probability?: number;
@@ -77,8 +77,8 @@ export interface WeatherForecast {
   // Text forecast for the period (e.g. the US National Weather Service)
   detailed_description?: string;
   // Alternative temperature property names from various providers
-  temp?: number;
-  native_temperature?: number;
+  temp?: number | null;
+  native_temperature?: number | null;
 }
 
 // Forecast Event from subscription
