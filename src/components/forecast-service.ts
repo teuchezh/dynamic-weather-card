@@ -9,6 +9,8 @@ import type {
 } from '../types.js';
 
 const HOUR_MS = 3600000;
+// Allow about two minutes for startup without polling a misconfigured entity forever.
+const ENTITY_RETRY_MS = [2000, 4000, 8000, 16000, 32000, 64000];
 
 export interface ForecastSubscriptions {
   daily: boolean;
@@ -84,7 +86,7 @@ export class ForecastService {
   private hourlyForecast: WeatherForecast[] = [];
   private dailyForecast: WeatherForecast[] = [];
   private twiceDailyForecast: WeatherForecast[] = [];
-  private subscriptions: Array<Promise<(() => void)>> = [];
+  private cleanups: Array<() => void> = [];
   private onUpdate: () => void;
   // Same display content → same array reference so Lit skips forecast strip updates
   private cachedHourlyKey = '';
@@ -104,12 +106,25 @@ export class ForecastService {
     return this.dailyForecast;
   }
 
-  async subscribe(hass: HomeAssistant | undefined, entityId: string, options: ForecastSubscriptions): Promise<void> {
-    if (!hass || !entityId) {
-      return;
+  subscribe(hass: Pick<HomeAssistant, 'connection'> | undefined, entityId: string, options: ForecastSubscriptions): void {
+    this.unsubscribe();
+    if (!hass?.connection || !entityId) return;
+
+    const { connection } = hass;
+    // Replacing this list invalidates callbacks and requests from the old subscription.
+    const cleanups = this.cleanups;
+
+    // Automatic resubscription errors are invisible once the original promise has settled.
+    const handleReady = !!(connection.addEventListener && connection.removeEventListener);
+    if (handleReady) {
+      // Older clients iterate the live listener list. Don't remove our listener during dispatch.
+      const reconnect = () => globalThis.queueMicrotask(() => {
+        if (cleanups === this.cleanups) this.subscribe({ connection }, entityId, options);
+      });
+      connection.addEventListener?.('ready', reconnect);
+      cleanups.push(() => connection.removeEventListener?.('ready', reconnect));
     }
 
-    await this.unsubscribe();
     this.hourlyForecast = [];
     this.dailyForecast = [];
     this.twiceDailyForecast = [];
@@ -118,11 +133,11 @@ export class ForecastService {
     if (options.daily) types.push('daily');
     if (options.twiceDaily) types.push('twice_daily');
 
-    for (const type of types) {
+    const subscribeType = async (type: ForecastEvent['type'], attempt = 0) => {
       try {
-        const subscription = hass.connection.subscribeMessage<ForecastEvent>(
+        const stop = await connection.subscribeMessage<ForecastEvent>(
           (event: ForecastEvent) => {
-            if (event.forecast && event.forecast.length > 0) {
+            if (cleanups === this.cleanups && event.forecast && event.forecast.length > 0) {
               if (type === 'hourly') this.hourlyForecast = event.forecast;
               else if (type === 'daily') this.dailyForecast = event.forecast;
               else this.twiceDailyForecast = event.forecast;
@@ -133,24 +148,29 @@ export class ForecastService {
             type: 'weather/subscribe_forecast',
             forecast_type: type,
             entity_id: entityId
-          }
+          },
+          { resubscribe: !handleReady }
         );
-        // A forecast type the integration doesn't support rejects; the others keep working
-        subscription.catch(() => {});
-        this.subscriptions.push(subscription);
-      } catch {
-        // Silently fail - old integrations don't support this API
+        if (cleanups === this.cleanups) cleanups.push(stop);
+        else stop();
+      } catch (error) {
+        // The socket can be ready before the weather integration. Don't retry unsupported types.
+        if (cleanups !== this.cleanups || attempt >= ENTITY_RETRY_MS.length) return;
+        if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'invalid_entity_id') return;
+        const timer = setTimeout(() => subscribeType(type, attempt + 1), ENTITY_RETRY_MS[attempt]);
+        cleanups.push(() => clearTimeout(timer));
       }
-    }
+    };
+
+    for (const type of types) subscribeType(type);
   }
 
-  async unsubscribe(): Promise<void> {
-    const subscriptions = this.subscriptions;
-    this.subscriptions = [];
-    for (const subscription of subscriptions) {
+  unsubscribe(): void {
+    const cleanups = this.cleanups;
+    this.cleanups = [];
+    for (const cleanup of cleanups) {
       try {
-        const unsubscribe = await subscription;
-        unsubscribe();
+        cleanup();
       } catch {
         // Ignore unsubscribe errors
       }

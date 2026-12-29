@@ -115,9 +115,12 @@ export interface HomeAssistant {
   callService: (_domain: string, _service: string, _data?: Record<string, unknown>) => Promise<void>;
   callWS: (_msg: Record<string, unknown>) => Promise<unknown>;
   connection: {
+    addEventListener?: (event: 'ready', listener: () => void) => void;
+    removeEventListener?: (event: 'ready', listener: () => void) => void;
     subscribeMessage: <T>(
       callback: (event: T) => void,
-      subscribeMessage: Record<string, unknown>
+      subscribeMessage: Record<string, unknown>,
+      options?: { resubscribe: boolean }
     ) => Promise<() => void>;
   };
 }
